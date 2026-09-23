@@ -68,6 +68,7 @@ import {
 import { escapeHtml, senderEmoji, topicName } from "../utils/format.js";
 import {
 	cleanTemp,
+	convertMp4ToGif,
 	convertTgsToGif,
 	convertToM4a,
 	convertWebmToGif,
@@ -4270,6 +4271,7 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 				fileSize?: number,
 				caption?: string,
 				captionMentions?: Array<{ pos: number; uid: string; len: number }>,
+				options?: { convertToGif?: boolean },
 			) => {
 				if (fileSize !== undefined && fileSize > TG_FILE_LIMIT) {
 					await notifyTooBig(filename, fileSize);
@@ -4329,7 +4331,34 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 						throw err;
 					}
 				}
-				const localPath = await downloadToTemp(fileLink.toString(), filename);
+				const originalLocalPath = await downloadToTemp(fileLink.toString(), filename);
+				let localPath = originalLocalPath;
+				let gifPath: string | undefined;
+
+				if (options?.convertToGif) {
+					try {
+						const converted = await convertMp4ToGif(originalLocalPath);
+						const { size } = await stat(converted);
+						if (size > 0 && size <= 10 * 1024 * 1024) {
+							gifPath = converted;
+							localPath = converted;
+							filename = filename.endsWith(".gif")
+								? filename
+								: (filename.replace(/\.[^/.]+$/, "") || "animation") + ".gif";
+						} else {
+							await cleanTemp(converted);
+							console.warn(
+								"[TG→Zalo] animation convert to gif failed or too big, fallback to video",
+							);
+						}
+					} catch (convErr) {
+						console.warn(
+							"[TG→Zalo] animation convert to gif failed or too big, fallback to video",
+							convErr,
+						);
+					}
+				}
+
 				sentMsgStore.markSending(zaloId);
 				try {
 					console.log(
@@ -4429,7 +4458,10 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 					await notifyError(`sendAttachment(${filename})`, err);
 				} finally {
 					sentMsgStore.unmarkSending(zaloId);
-					await cleanTemp(localPath);
+					await cleanTemp(originalLocalPath);
+					if (gifPath) {
+						await cleanTemp(gifPath);
+					}
 				}
 			};
 
@@ -4616,7 +4648,7 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 			}
 
 			if ("animation" in msg && msg.animation) {
-				const fname = msg.animation.file_name ?? "animation.gif";
+				const fname = msg.animation.file_name ?? "animation.mp4";
 				const { cap, capMentions } = getCaptionMentions();
 				await sendAttachment(
 					msg.animation.file_id,
@@ -4624,6 +4656,7 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 					msg.animation.file_size,
 					cap,
 					capMentions,
+					{ convertToGif: true },
 				);
 				return;
 			}

@@ -271,9 +271,18 @@ Mặc định, Telegram Bot API chính thức giới hạn tệp tải xuống �
 | `/login` | Bắt đầu xác thực Zalo bằng QR code |
 | `/search <truy vấn>` | Tìm kiếm danh sách bạn bè Zalo; chọn kết quả để tạo topic DM |
 | `/recall` | Thu hồi tin nhắn đã gửi từ Telegram sang Zalo (reply vào tin cần thu hồi) |
+| `/set_topic_name Tên mới` | Đổi tên topic. Khi bật đồng bộ, lệnh trong topic cá nhân cũng đặt tên gợi nhớ Zalo. |
 | `/topic list` | Liệt kê tất cả ánh xạ topic–cuộc trò chuyện đang hoạt động |
 | `/topic info` | Hiển thị thông tin cuộc trò chuyện Zalo của topic hiện tại |
 | `/topic delete` | Xoá ánh xạ của topic hiện tại |
+
+### Đồng bộ tên gợi nhớ từ Telegram
+
+Bật `SYNC_TOPIC_ALIAS=1` cho từng bot và đặt `TG_ALLOWED_PRIVATE_USER_IDS` thành danh sách ID Telegram được phép dùng lệnh trong topic cá nhân. Dùng `/set_topic_name Tên mới` hoặc thêm `@tên_bot` sau tên lệnh. Áp dụng cho cả người đã kết bạn và chưa kết bạn. Topic nhóm chỉ đổi tên trên Telegram.
+
+Telegram giữ tiêu đề đầy đủ (tối đa 125 đơn vị UTF-16 ngoài tiền tố). Tên gợi nhớ Zalo dài hơn 50 đơn vị được rút gọn bằng cách bỏ từ chỉ cấp hành chính, viết tắt và cuối cùng lược bớt phần giữa. Bot hiển thị hai tên sau khi kiểm tra lại. Nếu Zalo chưa xác nhận, có thể gửi lại cùng lệnh. Lịch sử trước khi ghi nằm trong `DATA_DIR/topic-alias-history.jsonl` và chứa dữ liệu riêng tư.
+
+Trên Pi, chạy `flock -n ~/.local/share/zalo-topic-sync/apply.lock node scripts/sync-topic-aliases.mjs preview` để đối chiếu lại tài khoản chính bằng các công cụ sẵn có trong `~/.local/share/zalo-topic-sync`. Xem `next-preview.json` trong thư mục đó. Dùng `apply` thay `preview` để ghi đúng danh sách vừa xem. Nếu dữ liệu thay đổi, chạy lại bước xem trước. Chế độ này cũng dùng quy tắc rút gọn của bot. Tên cũ được lưu vào `backup-*.json` kèm nhật ký để dùng với `restore.mjs`.
 
 ---
 

@@ -83,6 +83,7 @@ import {
 } from "../zalo/appApi.js";
 import { triggerQRLogin } from "../zalo/client.js";
 import type { ZaloAPI } from "../zalo/types.js";
+import { syncTopicAlias } from "../zalo/topic-alias.js";
 import { tgBot } from "./bot.js";
 
 // Bridge start time (module load = process start)
@@ -352,6 +353,35 @@ async function resolveForumTopicIconEmojiId(
 	return null;
 }
 
+const renameQueue = new Map<string, Promise<string>>();
+
+async function renameAndSync(topicId: number, uid: string, title: string, getApi: () => ZaloAPI | null) {
+	const mapped = () => {
+		const entry = store.getEntryByTopic(topicId);
+		return entry?.type === 0 && entry.zaloId === uid &&
+			store.getTopicByZalo(uid, 0) === topicId &&
+			store.all().filter(t => t.type === 0 && t.zaloId === uid).length === 1;
+	};
+	if (!mapped()) return "⚠️ Liên kết topic với liên hệ Zalo không rõ ràng. Chưa đổi tên.";
+	if (title === uid || title === "Zalo " + uid || title.length > 125)
+		return "⚠️ Hãy nhập tên hợp lệ, tối đa 125 ký tự sau khi bỏ biểu tượng 👤.";
+	const applied = await applyManualDmDisplayName(topicId, uid, title);
+	if (!applied) return "⚠️ Không đổi được tên topic. Chưa cập nhật Zalo.";
+	pendingNamePromptStore.clearPendingNamePrompt(topicId);
+	const telegram = "✅ Telegram · <b>" + escapeHtml(title) + "</b>";
+	try {
+		const api = await waitForZaloApi(getApi, 5000);
+		if (!api) throw new Error("Zalo offline");
+		const alias = await syncTopicAlias(api, config.dataDir, topicId, uid, title,
+			() => getApi() === api && mapped() && store.getDmNameOverride(uid) === title);
+		const label = alias === title ? "Tên gợi nhớ Zalo" : "Tên gợi nhớ Zalo (rút gọn)";
+		return telegram + "\n✅ " + label + " · <b>" + escapeHtml(alias) + "</b>";
+	} catch (err) {
+		console.warn("[set_topic_name] Zalo sync failed", topicId, (err as {code?: number})?.code);
+		return telegram + "\n⚠️ Chưa xác nhận được tên gợi nhớ trên Zalo. Gửi lại cùng lệnh để thử lại.";
+	}
+}
+
 async function applyManualDmDisplayName(
 	topicId: number,
 	zaloId: string,
@@ -361,23 +391,22 @@ async function applyManualDmDisplayName(
 	if (!cleanName) return false;
 	if (cleanName === zaloId || cleanName === `Zalo ${zaloId}`) return false;
 
-	store.setDmNameOverride(zaloId, cleanName);
-	userCache.save(zaloId, cleanName);
-	aliasCache.merge([{ userId: zaloId, alias: cleanName }]);
-	store.updateName(topicId, cleanName);
-
 	try {
 		await tgBot.telegram.editForumTopic(config.telegram.groupId, topicId, {
 			name: topicName(cleanName, 0),
 		});
-		return true;
 	} catch (err) {
-		console.warn(
-			`[TG→Zalo] Failed to rename DM topic ${topicId} for ${zaloId}:`,
-			err,
-		);
-		return false;
+		// Retrying after a partial failure must still reach Zalo.
+		if (!(err instanceof Error && err.message.includes("TOPIC_NOT_MODIFIED"))) {
+			console.warn("[set_topic_name] Telegram edit failed", topicId);
+			return false;
+		}
 	}
+	store.setDmNameOverride(zaloId, cleanName);
+	userCache.save(zaloId, cleanName);
+	aliasCache.merge([{ userId: zaloId, alias: cleanName }]);
+	store.updateName(topicId, cleanName);
+	return true;
 }
 
 async function applyManualGroupDisplayName(
@@ -1544,6 +1573,31 @@ ${line}`;
 			return;
 		}
 
+		if (entry.type === 0 && config.syncTopicAlias) {
+			if (!ctx.from || ctx.from.is_bot || !config.telegram.allowedPrivateUserIds.includes(ctx.from.id)) {
+				await ctx.telegram.sendMessage(config.telegram.groupId, "⚠️ Tài khoản này chưa được phép đổi tên liên hệ.", replyOpts);
+				return;
+			}
+			const title = requestedName.replace(/^👤\s*/u, "").normalize("NFC");
+			if (!title) {
+				await ctx.telegram.sendMessage(config.telegram.groupId, "⚠️ Hãy nhập tên liên hệ.", replyOpts);
+				return;
+			}
+			// Serialize edits for the same contact, including the Telegram edit.
+			const uid = entry.zaloId;
+			const previous = renameQueue.get(uid) ?? Promise.resolve("");
+			const task = previous.catch(() => "").then(() =>
+				renameAndSync(topicId, uid, title, () => currentApi));
+			renameQueue.set(uid, task);
+			try {
+				await ctx.telegram.sendMessage(config.telegram.groupId, await task,
+					{ ...replyOpts, parse_mode: "HTML" });
+			} finally {
+				if (renameQueue.get(uid) === task) renameQueue.delete(uid);
+			}
+			return;
+		}
+
 		const applied =
 			entry.type === 1
 				? await applyManualGroupDisplayName(
@@ -1565,7 +1619,7 @@ ${line}`;
 			config.telegram.groupId,
 			applied
 				? `✅ Đã đổi tên topic thành <b>${escapeHtml(requestedName)}</b>.`
-				: `⚠️ Đã lưu tên <b>${escapeHtml(requestedName)}</b> nhưng không đổi được tên topic trên Telegram.`,
+				: `⚠️ Không đổi được tên topic trên Telegram.`,
 			{ ...replyOpts, parse_mode: "HTML" },
 		);
 	});
@@ -4120,7 +4174,7 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 						config.telegram.groupId,
 						applied
 							? `✅ Đã lưu tên <b>${escapeHtml(requestedName)}</b> cho <code>${escapeHtml(pendingNamePrompt.zaloId)}</code>.`
-							: `⚠️ Đã lưu tên <b>${escapeHtml(requestedName)}</b> cho <code>${escapeHtml(pendingNamePrompt.zaloId)}</code>, nhưng không đổi được tên topic trên Telegram.`,
+							: `⚠️ Không đổi được tên topic trên Telegram.`,
 						{ message_thread_id: topicId, parse_mode: "HTML" },
 					);
 					return;

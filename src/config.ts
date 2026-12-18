@@ -50,6 +50,7 @@ export const config = {
     skipMutedGroups: envFlag('ZALO_SKIP_MUTED_GROUPS'),
   },
   dataDir: resolvePath(process.env.DATA_DIR, 'data'),
+  syncTopicAlias: envFlag('SYNC_TOPIC_ALIAS'),
   /** Tắt tự động đổi tên Telegram topic theo tên Zalo. */
   disableAutoTopicRename: envFlag('DISABLE_AUTO_TOPIC_RENAME'),
 } as const;

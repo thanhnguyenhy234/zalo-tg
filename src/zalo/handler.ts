@@ -1,3 +1,4 @@
+import { desktopEvent } from './desktop.js';
 import { ThreadType, FriendEventType } from 'zca-js';
 import { createReadStream } from 'fs';
 import path from 'path';
@@ -804,6 +805,13 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
       }
 
       const topicId = await getOrCreateTopic(zaloId, type, displayName, groupAvatarUrl);
+      desktopEvent(config.dataDir, {
+        id: topicId, peer: `${type}:${zaloId}`, ts: msg.data.ts,
+        mid: [msg.data.msgId, msg.data.realMsgId, msg.data.cliMsgId].find(v => v && v !== '0') || '',
+        self: msg.isSelf || (!!ownUid && senderUid === ownUid),
+        sender: type === ThreadType.Group ? bridgeSenderName : '',
+        kind: msgType, text, title: media?.title,
+      });
       if (type === ThreadType.User) {
         void promptForDmDisplayName(topicId, zaloId, displayName);
       }

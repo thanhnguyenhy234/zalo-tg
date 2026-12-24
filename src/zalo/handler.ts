@@ -11,7 +11,7 @@ import { store } from '../store.js';
 import { tgBot } from '../telegram/bot.js';
 import { config } from '../config.js';
 import { downloadToTemp, cleanTemp } from '../utils/media.js';
-import { applyZaloMarkupHtml, formatGroupMsgHtml, formatGroupMsg, groupCaption, senderEmoji, topicName, truncate, escapeHtml } from '../utils/format.js';
+import { applyZaloMarkupHtml, bridgePresentation, groupCaption, senderEmoji, topicName, truncate, escapeHtml } from '../utils/format.js';
 import type { ZaloStyle } from '../utils/format.js';
 import { msgStore, userCache, pollStore, sentMsgStore, zaloAlbumStore, reactionEchoStore, reactionSummaryStore, aliasCache, friendsCache, pendingNamePromptStore, recentlyRecalledMsgIds, type ZaloQuoteData } from '../store.js';
 import { tgQueue } from '../utils/tgQueue.js';
@@ -870,8 +870,9 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
       if (silentSelf) tgBase.disable_notification = true;
 
       const emojiSenderUid = senderUid ? String(senderUid) : undefined;
-      const caption = groupCaption(bridgeSenderName, emojiSenderUid);
-      const tgOpts  = { ...tgBase, parse_mode: 'HTML' as const, caption };
+      const sender = bridgePresentation(type === ThreadType.Group, !!msg.isSelf, bridgeSenderName, emojiSenderUid);
+      const caption = sender.media();
+      const tgOpts = { ...tgBase, ...(caption ? { parse_mode: 'HTML' as const, caption } : {}) };
 
       // Build quote data + mapping helper — saved after every successful TG send
       const zaloMsgIds = [
@@ -952,7 +953,7 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
         const bodyHtml = (safeMentions?.length || safeStyles?.length)
           ? applyZaloMarkupHtml(safeBody, safeMentions, safeStyles)
           : escapeHtml(safeBody);
-        const tgText = formatGroupMsgHtml(bridgeSenderName, bodyHtml, emojiSenderUid);
+        const tgText = sender.text(bodyHtml);
         const sent = await tg.sendMessage(
           config.telegram.groupId,
           tgText,
@@ -992,6 +993,7 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
           zaloMsgIds,
           { senderName: bridgeSenderName, senderUid: emojiSenderUid, topicId, tgBase, zaloQuote: zaloQuoteData },
           async (buf) => {
+            const captionText = sender.media(photoCaption ? escapeHtml(photoCaption) : '');
             if (buf.urls.length === 1) {
               // Single photo — reuse eagerly started download (likely already done)
               const singleUrl = buf.urls[0]!;
@@ -1003,11 +1005,7 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
                   { source: stream },
                   {
                     ...buf.tgBase,
-                    parse_mode: 'HTML' as const,
-                    caption: photoCaption
-                      ? `${groupCaption(buf.senderName, buf.senderUid)}
-${escapeHtml(photoCaption)}`
-                      : groupCaption(buf.senderName, buf.senderUid),
+                    ...(captionText ? { caption: captionText, parse_mode: 'HTML' as const } : {}),
                   },
                 );
                 // Use buf.zaloQuote which already has the correct cliMsgId and
@@ -1044,10 +1042,6 @@ ${escapeHtml(photoCaption)}`
                   console.warn(`[ZaloHandler] Album: gửi ${okPaths.length}/${buf.urls.length} ảnh (một số download thất bại)`);
                 }
                 localPaths.push(...okPaths);
-                const captionText = photoCaption
-                  ? `${groupCaption(buf.senderName, buf.senderUid)}
-${escapeHtml(photoCaption)}`
-                  : groupCaption(buf.senderName, buf.senderUid);
                 // Telegram limits media groups to 10 items — split into batches
                 const BATCH = 10;
                 for (let i = 0; i < localPaths.length; i += BATCH) {
@@ -1208,7 +1202,7 @@ ${escapeHtml(photoCaption)}`
             let sent: { message_id: number };
             if (isAnimated) {
               // Animated stickers are sprite sheets — send as photo with label
-              const animCaption = `${groupCaption(bridgeSenderName, emojiSenderUid)} <i>(sticker động 🎥)</i>`;
+              const animCaption = sender.media('<i>(sticker động 🎥)</i>', ' ');
               const stream = createReadStream(localPath);
               try {
                 sent = await tg.sendPhoto(config.telegram.groupId, { source: stream }, {
@@ -1268,7 +1262,7 @@ ${escapeHtml(photoCaption)}`
           return;
         }
         const safeTitle = escapeHtml(title);
-        const linkText  = `${groupCaption(bridgeSenderName, emojiSenderUid)}\n<a href="${href}">${safeTitle}</a>`;
+        const linkText  = sender.media(`<a href="${href}">${safeTitle}</a>`);
         const sent = await tg.sendMessage(config.telegram.groupId, linkText, {
           ...tgBase,
           parse_mode: 'HTML',
@@ -1301,7 +1295,7 @@ ${escapeHtml(photoCaption)}`
                 if (info.bankName)      caption += `\nNgân hàng: <b>${info.bankName}</b>`;
                 if (info.accountNumber) caption += `\nSTK: <code>${info.accountNumber}</code>`;
                 if (info.holderName)    caption += `\nChủ TK: <b>${info.holderName}</b>`;
-                const fullCaption = `${groupCaption(bridgeSenderName, emojiSenderUid)}\n${caption}`;
+                const fullCaption = sender.media(caption);
                 const sent = await tg.sendPhoto(
                   config.telegram.groupId,
                   { source: qrBuf },
@@ -1339,7 +1333,7 @@ ${escapeHtml(photoCaption)}`
         };
         const icon = ACTION_ICONS[media.action ?? ''] ?? '📋';
         const body = `${icon} ${label}`;
-        const text = `${groupCaption(bridgeSenderName, emojiSenderUid)}\n${body}`;
+        const text = sender.media(body);
         const sent = await tg.sendMessage(config.telegram.groupId, text, {
           ...tgBase,
           parse_mode: 'HTML',
@@ -1366,18 +1360,20 @@ ${escapeHtml(photoCaption)}`
             lng,
             { ...tgBase } as Parameters<typeof tg.sendLocation>[3],
           );
-          // Send sender name as a follow-up caption since sendLocation has no HTML caption
+          // A native location needs a separate label only in groups or for self mirrors.
+          if (caption) {
             await tg.sendMessage(
               config.telegram.groupId,
-              `${groupCaption(bridgeSenderName, emojiSenderUid)}📍 Vị trí`,
+              sender.media('📍 Vị trí', ''),
               { ...tgBase, parse_mode: 'HTML' },
             );
+          }
           saveTgMapping(sent);
         } else {
           // Fallback: Google Maps link
           const mapsUrl = media.href || '#';
           const body    = `📍 <a href="${mapsUrl}">Vị trí</a>`;
-          const text    = `${groupCaption(bridgeSenderName, emojiSenderUid)}\n${body}`;
+          const text    = sender.media(body);
           const sent    = await tg.sendMessage(config.telegram.groupId, text, { ...tgBase, parse_mode: 'HTML' });
           saveTgMapping(sent);
         }

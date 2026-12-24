@@ -196,6 +196,16 @@ export function groupCaption(senderName: string, senderUid?: string): string {
   return `${prefix}<b>${escapeHtml(truncate(senderName, 64))}</b>`;
 }
 
+/** The private topic already names the peer. Preserve group attribution and self mirrors. */
+export function bridgePresentation(isGroup: boolean, isSelf: boolean, name: string, uid?: string) {
+  const showSender = isGroup || isSelf;
+  const label = showSender ? groupCaption(name, uid) : '';
+  return {
+    text: (html: string) => showSender ? formatGroupMsgHtml(name, html, uid) : html,
+    media: (html = '', separator = '\n') => label && html ? label + separator + html : label || html,
+  };
+}
+
 /**
  * Format a Telegram Topic name:
  *   👤 Name  (DM)

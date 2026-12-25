@@ -1,3 +1,4 @@
+import { videoFilename } from './videoFilename.js';
 import { isDeletedTopic, resolveMentions } from './mentions.js';
 import { desktopEvent } from './desktop.js';
 import { ThreadType, FriendEventType } from 'zca-js';
@@ -1151,9 +1152,10 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
         const url = media.href;
         if (!url) { console.warn('[ZaloHandler] Video: no URL found in content:', media); return; }
         const localPath = await (earlyDlPromise ?? downloadToTemp(url, `video_${Date.now()}.mp4`));
+        const filename = await videoFilename(localPath);
         const stream = createReadStream(localPath);
         try {
-          const sent = await tg.sendVideo(config.telegram.groupId, { source: stream }, tgOpts);
+          const sent = await tg.sendVideo(config.telegram.groupId, { source: stream, filename }, tgOpts);
           saveTgMapping(sent);
         } finally { stream.destroy(); await cleanTemp(localPath); }
         return;

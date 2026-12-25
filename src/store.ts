@@ -822,6 +822,7 @@ export const aliasCache = {
 // ── Friends cache (in-memory, TTL-refreshed) ──────────────────────────────────
 
 export interface ZaloFriend {
+  zaloName?: string; // public profile name, not the address-book alias
   userId:      string;
   displayName: string;
   /** tên danh bạ (alias), nếu có */
@@ -1173,6 +1174,7 @@ interface ZaloAlbumEntry {
 }
 
 interface ZaloAlbumBuffer {
+  captionHtml?: string; // in-memory only, resolved against the caption-bearing photo
   softTimer:  ReturnType<typeof setTimeout>;
   hardTimer:  ReturnType<typeof setTimeout>;
   entries:    ZaloAlbumEntry[];
@@ -1221,7 +1223,7 @@ function _flushZaloAlbum(
     hasChildnum ? a.childnumber - b.childnumber : _cmpMsgId(a.msgId, b.msgId));
   // Diagnostic: log thứ tự sort thật để xác minh field nào đúng.
   console.log(`[zaloAlbumStore] Flush key=${key} count=${sorted.length} hasChildnum=${hasChildnum} order=${sorted.map(e => e.msgId).join(',')}`);
-  onFlush({ urls: sorted.map(e => e.url), zaloMsgIds: buf.zaloMsgIds, ...meta });
+  onFlush({ urls: sorted.map(e => e.url), zaloMsgIds: buf.zaloMsgIds, ...meta, captionHtml: buf.captionHtml });
 }
 
 export const zaloAlbumStore = {
@@ -1245,6 +1247,8 @@ export const zaloAlbumStore = {
       } else {
         console.log(`[zaloAlbumStore] Skipping duplicate URL in album buffer (key=${key}, entries=${existing.entries.length})`);
       }
+      // Both flush timers must retain the caption even if the last photo has none.
+      existing.captionHtml ||= meta.captionHtml;
       existing.zaloMsgIds.push(...msgIds);
       // Reset soft timer (adaptive debounce) — gom thêm ảnh nếu album chưa kết thúc.
       existing.softTimer = setTimeout(() => _flushZaloAlbum(key, onFlush, meta), ALBUM_DEBOUNCE_MS);

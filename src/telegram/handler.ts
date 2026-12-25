@@ -770,7 +770,7 @@ function preferredDmTopicName(userId: string, realName: string): string {
 async function refreshFriendsCache(api: ZaloAPI): Promise<void> {
 	const [raw, aliasItems] = await Promise.all([
 		api.getAllFriends() as Promise<
-			Array<{ userId: string; displayName: string }> | undefined
+			Array<{ userId: string; displayName: string; zaloName?: string }> | undefined
 		>,
 		getAllFriendAliases(api).catch((err) => {
 			console.error("[/search] getAliasList failed:", err);
@@ -786,6 +786,7 @@ async function refreshFriendsCache(api: ZaloAPI): Promise<void> {
 			raw.map((friend) => ({
 				userId: friend.userId,
 				displayName: friend.displayName,
+				zaloName: friend.zaloName,
 				alias: aliasMap.get(friend.userId),
 			})),
 		);

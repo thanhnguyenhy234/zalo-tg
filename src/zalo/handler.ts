@@ -1,3 +1,4 @@
+import { isDeletedTopic, resolveMentions } from './mentions.js';
 import { desktopEvent } from './desktop.js';
 import { ThreadType, FriendEventType } from 'zca-js';
 import { createReadStream } from 'fs';
@@ -15,6 +16,18 @@ import { applyZaloMarkupHtml, bridgePresentation, groupCaption, senderEmoji, top
 import type { ZaloStyle } from '../utils/format.js';
 import { msgStore, userCache, pollStore, sentMsgStore, zaloAlbumStore, reactionEchoStore, reactionSummaryStore, aliasCache, friendsCache, pendingNamePromptStore, recentlyRecalledMsgIds, type ZaloQuoteData } from '../store.js';
 import { tgQueue } from '../utils/tgQueue.js';
+
+// Store and caches are scoped to this bridge instance's DATA_DIR and Telegram group.
+const mentionAccount = {
+  groupId: config.telegram.groupId,
+  getTopicByZalo: store.getTopicByZalo,
+  getEntryByTopic: store.getEntryByTopic,
+  isDeleted: isDeletedTopic,
+  namesForUid(uid: string) {
+    const friend = friendsCache.get(uid);
+    return [friend?.zaloName, friend?.alias, friend?.displayName, aliasCache.get(uid), userCache.getName(uid)];
+  },
+};
 
 function normalizeTelegramArg(value: unknown): unknown {
   if (value == null || Buffer.isBuffer(value)) return value;
@@ -667,6 +680,7 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
     if (Array.isArray(friends) && friends.length) {
       friendsCache.set(friends.map(f => ({
         userId:      f.userId,
+        zaloName:    f.zaloName,
         // zca-js User.displayName is the logged-in account's address-book label.
         // zaloName is the public profile name. Do NOT overwrite displayName with
         // getAliasList-only aliases, or we lose saved contact names such as "Tỷ cưng".
@@ -871,6 +885,10 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
 
       const emojiSenderUid = senderUid ? String(senderUid) : undefined;
       const sender = bridgePresentation(type === ThreadType.Group, !!msg.isSelf, bridgeSenderName, emojiSenderUid);
+      const formatBody = (raw: string, styles?: ZaloStyle[]) => {
+        const spans = type === ThreadType.Group ? resolveMentions(raw, msg.data.mentions, mentionAccount) : [];
+        return applyZaloMarkupHtml(raw, spans, styles);
+      };
       const caption = sender.media();
       const tgOpts = { ...tgBase, ...(caption ? { parse_mode: 'HTML' as const, caption } : {}) };
 
@@ -911,7 +929,6 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
             || media.title
             || '');
         if (!body.trim()) return;
-        const mentions = msg.data.mentions;
 
         // Parse Zalo text-style metadata (bold, italic, underline, strike).
         // Rich text may store styles in msg.data.textProperties OR media.params.
@@ -931,29 +948,7 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
           } catch { /* ignore malformed style metadata */ }
         }
 
-        const safeBody = truncate(body);
-        const safeStyles = styles
-          ?.filter(s => s.start < safeBody.length)
-          .map(s => ({ ...s, len: Math.min(s.len, safeBody.length - s.start) }));
-        const safeMentions = mentions
-          ?.filter(m => m.pos < safeBody.length)
-          .map(m => {
-            const len = Math.min(m.len, safeBody.length - m.pos);
-            const contactName = m.type === 0
-              ? (friendsCache.get(m.uid)?.alias?.trim()
-                || friendsCache.get(m.uid)?.displayName?.trim()
-                || aliasCache.get(m.uid)?.trim())
-              : undefined;
-            return {
-              ...m,
-              len,
-              label: contactName ? `@${contactName}` : undefined,
-            };
-          });
-        const bodyHtml = (safeMentions?.length || safeStyles?.length)
-          ? applyZaloMarkupHtml(safeBody, safeMentions, safeStyles)
-          : escapeHtml(safeBody);
-        const tgText = sender.text(bodyHtml);
+        const tgText = sender.text(formatBody(truncate(body), styles));
         const sent = await tg.sendMessage(
           config.telegram.groupId,
           tgText,
@@ -976,7 +971,8 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
         if (!url) { console.warn('[ZaloHandler] Photo: no URL found in content:', media); return; }
 
         // Caption attached to the photo by the sender (Zalo stores it in the `title` field)
-        const photoCaption = media.title?.trim() || undefined;
+        // Resolve offsets against the untrimmed caption while its own metadata is available.
+        const captionHtml = media.title ? formatBody(media.title).trim() : '';
 
         const childnumber: number = (media as { childnumber?: number }).childnumber ?? 0;
         const albumKey = `${zaloId}:${senderUid}`;
@@ -991,9 +987,9 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
           url,
           msg.data.msgId,
           zaloMsgIds,
-          { senderName: bridgeSenderName, senderUid: emojiSenderUid, topicId, tgBase, zaloQuote: zaloQuoteData },
+          { senderName: bridgeSenderName, senderUid: emojiSenderUid, topicId, tgBase, zaloQuote: zaloQuoteData, captionHtml },
           async (buf) => {
-            const captionText = sender.media(photoCaption ? escapeHtml(photoCaption) : '');
+            const captionText = sender.media(buf.captionHtml);
             if (buf.urls.length === 1) {
               // Single photo — reuse eagerly started download (likely already done)
               const singleUrl = buf.urls[0]!;

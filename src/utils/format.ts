@@ -99,76 +99,50 @@ export interface ZaloStyle {
   st: string;
 }
 
-/**
- * Apply both Zalo text styles (bold/italic/underline/strike) AND mention spans
- * to a raw plain-text string, returning a fully HTML-escaped string suitable
- * for Telegram's HTML parse mode.
- *
- * Both `mentions` and `styles` use character-index ranges in the original text.
- * Overlapping/nested ranges are handled by tracking open/close events per
- * position — Telegram's HTML parser tolerates non-strictly-nested tags.
- */
+/** Keep the link outside styles, splitting crossing styles into properly nested tags. */
 export function applyZaloMarkupHtml(
   text: string,
-  mentions?: ReadonlyArray<{ pos: number; len: number; type: number; label?: string }>,
+  mentions?: ReadonlyArray<{ pos: number; len: number; href?: string }>,
   styles?: ReadonlyArray<ZaloStyle>,
 ): string {
-  const opens  = new Map<number, string[]>();
-  const closes = new Map<number, string[]>();
-
-  const addOpen  = (pos: number, tag: string) => { if (!opens.has(pos))  opens.set(pos, []);  opens.get(pos)!.push(tag); };
-  const addClose = (pos: number, tag: string) => { if (!closes.has(pos)) closes.set(pos, []); closes.get(pos)!.push(tag); };
-
-  // Register style spans
-  if (styles?.length) {
-    const sorted = [...styles].sort((a, b) => a.start - b.start || a.len - b.len);
-    for (const s of sorted) {
-      const tag = ZALO_STYLE_TAGS[s.st];
-      if (!tag || s.len <= 0 || s.start < 0 || s.start >= text.length) continue;
-      const end = Math.min(s.start + s.len, text.length);
-      addOpen(s.start, tag);
-      addClose(end, tag);
+  const events = new Map<number, Array<{ tag: string; delta: number }>>();
+  function add(start: number, len: number, tag: string) {
+    if (!Number.isInteger(start) || !Number.isInteger(len) || len <= 0 || start < 0 || start >= text.length) return;
+    const end = Math.min(start + len, text.length);
+    if (!events.has(start)) events.set(start, []);
+    if (!events.has(end)) events.set(end, []);
+    events.get(start)!.push({ tag, delta: 1 });
+    events.get(end)!.push({ tag, delta: -1 });
+  }
+  for (const s of styles ?? []) {
+    if (s && Object.hasOwn(ZALO_STYLE_TAGS, s.st)) add(s.start, s.len, ZALO_STYLE_TAGS[s.st]!);
+  }
+  for (const m of mentions ?? []) {
+    add(m.pos, m.len, 'b');
+    if (m.href && /^https:\/\/t\.me\/c\/[1-9]\d*\/[1-9]\d*$/.test(m.href)) {
+      add(m.pos, m.len, `a href="${m.href}"`);
     }
   }
-
-  // Register mention spans (bold)
-  if (mentions?.length) {
-    for (const m of mentions) {
-      if (m.pos < 0 || m.pos >= text.length || m.len <= 0) continue;
-      const end = Math.min(m.pos + m.len, text.length);
-      addOpen(m.pos, 'b');
-      addClose(end, 'b');
-    }
-  }
-
-  const replacements = new Map<number, { end: number; label: string }>();
-  if (mentions?.length) {
-    for (const m of mentions) {
-      if (!m.label || m.pos < 0 || m.pos >= text.length || m.len <= 0) continue;
-      replacements.set(m.pos, { end: Math.min(m.pos + m.len, text.length), label: m.label });
-    }
-  }
-
-  if (opens.size === 0 && replacements.size === 0) return escapeHtml(text);
-
+  const active = new Map<string, number>();
+  let stack: string[] = [];
   let result = '';
-  for (let i = 0; i <= text.length; i++) {
-    // Close tags before opening new ones at the same position
-    const cls = closes.get(i);
-    if (cls) for (const t of cls) result += `</${t}>`;
-    const opn = opens.get(i);
-    if (opn) for (const t of opn) result += `<${t}>`;
-    if (i < text.length) {
-      const replacement = replacements.get(i);
-      if (replacement) {
-        result += escapeHtml(replacement.label);
-        i = replacement.end - 1;
-      } else {
-        result += escapeHtml(text[i]!);
-      }
+  let cursor = 0;
+  for (const pos of [...events.keys()].sort((a, b) => a - b)) {
+    result += escapeHtml(text.slice(cursor, pos));
+    cursor = pos;
+    for (const { tag, delta } of events.get(pos)!) {
+      const count = (active.get(tag) ?? 0) + delta;
+      if (count) active.set(tag, count);
+      else active.delete(tag);
     }
+    const next = [...active.keys()].sort(); // a href, b, i, s, u
+    let same = 0;
+    while (same < stack.length && stack[same] === next[same]) same++;
+    for (const tag of stack.slice(same).reverse()) result += `</${tag.split(' ')[0]}>`;
+    for (const tag of next.slice(same)) result += `<${tag}>`;
+    stack = next;
   }
-  return result;
+  return result + escapeHtml(text.slice(cursor));
 }
 
 /**

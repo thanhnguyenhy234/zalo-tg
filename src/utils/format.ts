@@ -170,9 +170,9 @@ export function groupCaption(senderName: string, senderUid?: string): string {
   return `${prefix}<b>${escapeHtml(truncate(senderName, 64))}</b>`;
 }
 
-/** The private topic already names the peer. Preserve group attribution and self mirrors. */
+/** The private topic already names the peer. Only other group members need a sender label. */
 export function bridgePresentation(isGroup: boolean, isSelf: boolean, name: string, uid?: string) {
-  const showSender = isGroup || isSelf;
+  const showSender = isGroup && !isSelf;
   const label = showSender ? groupCaption(name, uid) : '';
   return {
     text: (html: string) => showSender ? formatGroupMsgHtml(name, html, uid) : html,

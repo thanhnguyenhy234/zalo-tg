@@ -15,7 +15,9 @@ assert.equal(group.media(body), groupCaption('An <alias>', '42') + '\n' + body);
 assert.equal(group.media('📍 Vị trí', ''), groupCaption('An <alias>', '42') + '📍 Vị trí');
 for (const inGroup of [false, true]) {
   const self = bridgePresentation(inGroup, true, 'Bạn', '7');
-  assert.equal(self.text(body), formatGroupMsgHtml('Bạn', body, '7'));
-  assert.equal(self.media(), groupCaption('Bạn', '7'));
+  assert.equal(self.text('Ok e'), 'Ok e');
+  assert.equal(self.text(body), body);
+  assert.equal(self.media(body), body);
+  assert.equal(self.media(), '');
 }
 console.log('PASS: DM body, HTML, caption, sticker, group identity and self');

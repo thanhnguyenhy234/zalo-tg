@@ -2,10 +2,17 @@ import { Telegraf } from 'telegraf';
 import https from 'https';
 import http from 'http';
 import { config } from '../config.js';
+import { resolveTelegramTransport, Socks5HttpsAgent } from './proxy.js';
 
 // Force IPv4 to avoid ETIMEDOUT on systems where IPv6 is blocked/unreachable
 const agent = new https.Agent({ family: 4 });
 const localAgent = new http.Agent({ family: 4 });
+const transport = resolveTelegramTransport({
+  localServer: config.telegram.localServer,
+  proxyUrl: config.telegram.proxyUrl,
+  proxyRequired: config.telegram.proxyRequired,
+});
+const telegramAgent = transport.mode === 'socks5' ? new Socks5HttpsAgent(transport.proxy) : agent;
 
 const BOT_COMMANDS = [
   { command: 'login',          description: 'Đăng nhập Zalo bằng QR' },
@@ -39,9 +46,9 @@ const BOT_COMMANDS = [
 // Default Telegraf handlerTimeout is 90s and aborts the handler mid-login.
 export const tgBot = new Telegraf(config.telegram.token, {
   handlerTimeout: 15 * 60 * 1000,
-  telegram: config.telegram.localServer
-    ? { apiRoot: config.telegram.localServer, agent: localAgent }
-    : { agent },
+  telegram: transport.mode === 'local'
+    ? { apiRoot: transport.apiRoot, agent: localAgent }
+    : { apiRoot: transport.apiRoot, agent: telegramAgent },
 });
 
 tgBot.catch((err, ctx) => {

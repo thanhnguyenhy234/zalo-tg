@@ -44,6 +44,8 @@ export const config = {
       ? (process.env.TG_LOCAL_SERVER?.replace(/\/$/, '') || null)
       : null,
     allowedPrivateUserIds: envNumberList('TG_ALLOWED_PRIVATE_USER_IDS'),
+    proxyUrl: process.env.TELEGRAM_PROXY_URL?.trim() || null,
+    proxyRequired: envFlag('TELEGRAM_PROXY_REQUIRED'),
   },
   zalo: {
     credentialsPath: resolvePath(process.env.ZALO_CREDENTIALS_PATH, 'credentials.json'),

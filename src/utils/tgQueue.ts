@@ -14,7 +14,11 @@ interface QueueItem {
 }
 
 const MAX_RETRIES  = 5;
-const CONCURRENCY  = 5;   // max simultaneous in-flight TG calls
+// Telegram applies per-bot and per-chat limits to media uploads as well as
+// ordinary messages. Five concurrent calls made album bursts repeatedly hit
+// 429 and held newer bridge messages behind retries. Keep one in-flight call
+// so a large Zalo album cannot trigger a burst of simultaneous requests.
+const CONCURRENCY  = 1;
 const _queue: QueueItem[] = [];
 let   _active    = 0;
 let   _pauseUntil = 0; // epoch ms — global back-off on 429

@@ -26,6 +26,7 @@ export interface ZaloMediaContent {
   cateId?:      number;
   // contact card (chat.forward msgType 6)
   contactUid?:  string;
+  phone?:       string;
   qrCodeUrl?:   string;
 }
 

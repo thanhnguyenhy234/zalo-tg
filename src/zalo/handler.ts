@@ -1,3 +1,4 @@
+import { formatRecommendedContact, sharedPhone } from './contactCard.js';
 import { videoFilename } from './videoFilename.js';
 import { isDeletedTopic, resolveMentions } from './mentions.js';
 import { desktopEvent } from './desktop.js';
@@ -1238,6 +1239,15 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
 
       // ── 8. Link (chat.recommended) ─────────────────────────────────────────
       if (msgType === ZALO_MSG_TYPES.LINK) {
+        const contact = formatRecommendedContact(media);
+        if (contact) {
+          const sent = await tg.sendMessage(config.telegram.groupId, sender.media(contact), {
+            ...tgBase, parse_mode: 'HTML', link_preview_options: { is_disabled: true },
+          });
+          saveTgMapping(sent);
+          return;
+        }
+
         // ── Missed call notification ──────────────────────────────────────────
         const rawMedia = media as Record<string, unknown>;
         if (media.action === 'recommened.misscall') {
@@ -1544,7 +1554,8 @@ export async function setupZaloHandler(api: ZaloAPI): Promise<void> {
               ? String((rawContent as Record<string, unknown>).qrCodeUrl)
               : media.qrCodeUrl;
 
-          const body = `👤 <b>Danh thiếp</b>\nTên: <b>${escapeHtml(contactName)}</b>\nZalo ID: <code>${uid}</code>`;
+          const phone = sharedPhone(media);
+          const body = `👤 <b>Danh thiếp</b>\nTên: <b>${escapeHtml(contactName)}</b>\nZalo ID: <code>${escapeHtml(uid)}</code>` + (phone ? '\nSĐT: ' + phone : '');
           const fullText = type === ThreadType.Group ? `${groupCaption(bridgeSenderName, emojiSenderUid)}\n${body}` : body;
 
           if (qrUrl) {

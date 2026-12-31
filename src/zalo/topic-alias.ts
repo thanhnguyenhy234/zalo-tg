@@ -69,7 +69,7 @@ export async function syncTopicAlias(api: AliasApi, dir: string, topic: number,
     throw new Error('Unavailable contact');
 
   const old = await readAlias(api, uid);
-  if (old === target) return target;
+  if (old === target) return { alias: target, phone: profile.phoneNumber };
   const audit = { at: Date.now(), owner: api.getOwnId(), topic, uid, old, target };
   await appendFile(join(dir, 'topic-alias-history.jsonl'), JSON.stringify(audit) + '\n',
     { mode: 0o600, flush: true });
@@ -77,7 +77,7 @@ export async function syncTopicAlias(api: AliasApi, dir: string, topic: number,
   await api.changeFriendAlias(target, uid);
   for (const ms of [500, 1500]) {
     await delay(ms);
-    if (await readAlias(api, uid) === target) return target;
+    if (await readAlias(api, uid) === target) return { alias: target, phone: profile.phoneNumber };
   }
   throw new Error('Alias not confirmed');
 }

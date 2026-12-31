@@ -83,6 +83,7 @@ import {
 } from "../zalo/appApi.js";
 import { triggerQRLogin } from "../zalo/client.js";
 import type { ZaloAPI } from "../zalo/types.js";
+import { clearContactName, queueContactName } from "../zalo/contact-names.js";
 import { syncTopicAlias } from "../zalo/topic-alias.js";
 import { tgBot } from "./bot.js";
 
@@ -368,14 +369,28 @@ async function renameAndSync(topicId: number, uid: string, title: string, getApi
 	const applied = await applyManualDmDisplayName(topicId, uid, title);
 	if (!applied) return "⚠️ Không đổi được tên topic. Chưa cập nhật Zalo.";
 	pendingNamePromptStore.clearPendingNamePrompt(topicId);
+	let contactStatus = "";
+	try {
+		clearContactName(config.dataDir, topicId);
+	} catch {
+		contactStatus = "\n⚠️ Chưa chuẩn bị được đồng bộ danh bạ.";
+	}
 	const telegram = "✅ Telegram · <b>" + escapeHtml(title) + "</b>";
 	try {
 		const api = await waitForZaloApi(getApi, 5000);
 		if (!api) throw new Error("Zalo offline");
-		const alias = await syncTopicAlias(api, config.dataDir, topicId, uid, title,
-			() => getApi() === api && mapped() && store.getDmNameOverride(uid) === title);
+		const current = () => getApi() === api && mapped() && store.getDmNameOverride(uid) === title;
+		const { alias, phone } = await syncTopicAlias(api, config.dataDir, topicId, uid, title, current);
+		if (!current()) throw new Error("Mapping changed");
+		if (!contactStatus) {
+			try {
+				contactStatus = queueContactName(config.dataDir, topicId, uid, title, phone);
+			} catch {
+				contactStatus = "\n⚠️ Chưa xếp hàng đổi tên danh bạ. Gửi lại cùng lệnh để thử lại.";
+			}
+		}
 		const label = alias === title ? "Tên gợi nhớ Zalo" : "Tên gợi nhớ Zalo (rút gọn)";
-		return telegram + "\n✅ " + label + " · <b>" + escapeHtml(alias) + "</b>";
+		return telegram + "\n✅ " + label + " · <b>" + escapeHtml(alias) + "</b>" + contactStatus;
 	} catch (err) {
 		console.warn("[set_topic_name] Zalo sync failed", topicId, (err as {code?: number})?.code);
 		return telegram + "\n⚠️ Chưa xác nhận được tên gợi nhớ trên Zalo. Gửi lại cùng lệnh để thử lại.";

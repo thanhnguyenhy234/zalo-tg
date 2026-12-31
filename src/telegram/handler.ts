@@ -4023,19 +4023,47 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 		return undefined;
 	}
 
+	// One bot instance per account. Register the barrier before any reconnect
+	// wait, because Telegraf can dispatch a whole batch concurrently.
+	const outgoing = new Map<number, Promise<void>>();
+	const unconfirmed = new Set<string>();
+	const handled = new Set<number>();
 	tgBot.on("message", async (ctx) => {
-		try {
-			const msg = ctx.message;
-			if (ctx.from?.is_bot) return;
-			// Only handle messages from our bridge group
-			if (ctx.chat.id !== config.telegram.groupId) return;
+		const msg = ctx.message;
+		if (ctx.from?.is_bot || ctx.chat.id !== config.telegram.groupId) return;
+		const topicId = "message_thread_id" in msg ? msg.message_thread_id : undefined;
+		if (!topicId) return;
 
-			// Must originate from a topic (all bridged conversations live in topics)
-			const topicId =
-				"message_thread_id" in msg
-					? (msg.message_thread_id as number | undefined)
-					: undefined;
-			if (!topicId) return;
+		const text = "text" in msg ? msg.text : undefined;
+		const document = "document" in msg;
+		const sender = topicId + ":" + ctx.from.id;
+		let release: (() => void) | undefined;
+		try {
+			if (document || (text && !text.startsWith("/"))) {
+				// Do not replay a partially delivered update on duplicate delivery.
+				if (handled.has(msg.message_id) || sentMsgStore.get(msg.message_id)) return;
+				handled.add(msg.message_id);
+				if (handled.size > 5000) handled.delete(handled.values().next().value!);
+
+				const previous = outgoing.get(topicId);
+				let done!: () => void;
+				const turn = new Promise<void>((resolve) => { done = resolve; });
+				outgoing.set(topicId, turn);
+				release = () => {
+					if (outgoing.get(topicId) === turn) outgoing.delete(topicId);
+					done();
+				};
+				if (previous) await previous;
+
+				// Consume once so an explicit later manual send remains possible.
+				if (unconfirmed.delete(sender) && document) {
+					await ctx.reply("⚠️ Chưa gửi tệp vì Zalo chưa xác nhận đủ nội dung trước đó. Hãy kiểm tra trước khi gửi lại.", {
+						message_thread_id: topicId,
+					});
+					return;
+				}
+				if (text && text.length > MAX_ZALO_TEXT_LENGTH) unconfirmed.add(sender);
+			}
 
 			// Wait for Zalo during boot/reconnect instead of silently dropping.
 			let api = currentApi;
@@ -4127,9 +4155,7 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 
 				// Skip bot commands that were already handled above
 				if (msg.text.startsWith("/")) return;
-				console.log(
-					`[TG→Zalo] sendMessage → zaloId=${zaloId} type=${threadType} text="${msg.text.slice(0, 80)}"`,
-				);
+				console.log(`[TG→Zalo] sendMessage length=${msg.text.length}`);
 				// Look up Zalo quote data if this TG message is a reply.
 				// Tries msgStore (Zalo→TG) first, then sentMsgStore (TG→Zalo).
 				const zaloQuote = getZaloQuote(replyToMsgId);
@@ -4164,9 +4190,8 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 				sentMsgStore.markSending(zaloId);
 				try {
 					const chunks = splitLongText(finalText);
-					let firstResult:
-						| Awaited<ReturnType<typeof api.sendMessage>>
-						| undefined;
+					if (chunks.length > 1) unconfirmed.add(sender);
+					const ids: (string | number)[] = [];
 					for (let ci = 0; ci < chunks.length; ci++) {
 						const chunkText = chunks[ci]!;
 						// Adjust mentions for this chunk's offset
@@ -4180,7 +4205,7 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 							)
 							.map((m) => ({ ...m, pos: m.pos - chunkOffset }));
 						const useQuote = ci === 0 ? zaloQuote : undefined;
-						const sendResult = await api.sendMessage(
+						const sendResult = await withTimeout<{message?: {msgId?: string | number}}>(api.sendMessage(
 							{
 								msg: chunkText,
 								...(useQuote ? { quote: useQuote } : {}),
@@ -4188,19 +4213,22 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 							},
 							zaloId,
 							threadType,
-						);
-						if (ci === 0) firstResult = sendResult;
+						), 120_000, "Zalo text");
+						const id = sendResult?.message?.msgId;
+						if (!id || String(id) === "0" || ids.includes(id)) {
+							throw new Error("Zalo chưa xác nhận đoạn " + (ci + 1));
+						}
+						ids.push(id);
+						// Map every echo immediately, including partial sends. Keep
+						// the first chunk as the canonical quote for Telegram replies.
+						sentMsgStore.save(msg.message_id, { msgIds: [...ids], zaloId, threadType });
 						// Space out chunks to avoid Zalo rate limiting
 						if (ci < chunks.length - 1)
 							await new Promise((r) => setTimeout(r, 500));
 					}
-					const zaloMsgId = firstResult?.message?.msgId;
+					unconfirmed.delete(sender);
+					const zaloMsgId = ids[0];
 					if (zaloMsgId !== undefined) {
-						sentMsgStore.save(msg.message_id, {
-							msgIds: [zaloMsgId],
-							zaloId,
-							threadType,
-						});
 						const ownUid = String(api.getOwnId?.() ?? "");
 						console.log(
 							`[TG→Zalo] msgStore.save for tgMsgId=${msg.message_id} msgId=${zaloMsgId} ownUid=${ownUid}`,
@@ -5206,6 +5234,8 @@ Toàn bộ icon hỗ trợ (${stickers.length}):
 			}
 		} catch (err) {
 			console.error("[TG→Zalo] Error:", err);
+		} finally {
+			release?.();
 		}
 	});
 
